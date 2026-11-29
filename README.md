@@ -2,7 +2,7 @@
 
 For FlareUI: Questie's data in its quest tracker, how far each quest is and who takes it in.
 
-For WoW Forever.
+For WoW Forever. Does one job: Questie's data in FlareUI's tracker.
 
 ![FlareUI's quest tracker with two quests in Duskwood: before, only the objectives and "Ready for turn-in"; with Meio Flare Questie, yards to each quest and "Return to Lord Ello Ebonlocke"](docs/before-after.png)
 
@@ -40,7 +40,7 @@ login):
 ![Typing raptor in the tracker's search box lists only Ormer's Revenge, the quest that needs
 raptors](docs/search.png)
 
-Settings: Esc > Options > AddOns > MeioFlareQuestie
+Settings: Esc > Options > AddOns > MeioFlareQuestie. New extras start off.
 
 - `/flarequestie`: settings
 - `/flarequestie help`: the list of commands
