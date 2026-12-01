@@ -44,10 +44,10 @@ Why: the tracker picks which quests to list inside a local function, so a search
 
 === FILE FlareUI\Modules\ObjectiveTracker.lua
 --- OLD
--- The header buttons' glyphs, as rectangles { x, y, w, h } in pixels of a box n pixels wide
+Build.GLYPHS = { funnel = "QTFilter", exclaim = "QTExclaim", question = "QTQuestion", sort = "QTSort" }
 --- NEW
 -- LOCAL FIX: the header's box button, for FlareQuestie's search button
 OT.CreateBoxButton = CreateBoxButton
 
--- The header buttons' glyphs, as rectangles { x, y, w, h } in pixels of a box n pixels wide
+Build.GLYPHS = { funnel = "QTFilter", exclaim = "QTExclaim", question = "QTQuestion", sort = "QTSort" }
 === END

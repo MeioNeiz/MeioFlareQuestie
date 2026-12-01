@@ -27,10 +27,10 @@ local function Distance(questID)
 
 === FILE FlareUI\Modules\ObjectiveTracker.lua
 --- OLD
-        GameTooltip:SetQuestLogSpecialItem(self.logIndex)
+        GameTooltip:SetQuestLogSpecialItem(index)
 --- NEW
         -- LOCAL FIX: an item from Questie's database has no quest log slot: its tooltip by item ID
-        if self.localItemID then GameTooltip:SetItemByID(self.localItemID) else GameTooltip:SetQuestLogSpecialItem(self.logIndex) end
+        if self.localItemID then GameTooltip:SetItemByID(self.localItemID) else GameTooltip:SetQuestLogSpecialItem(index) end
 === END
 
 === FILE FlareUI\Modules\ObjectiveTracker.lua
@@ -46,9 +46,9 @@ local function Distance(questID)
 
 === FILE FlareUI\Modules\ObjectiveTracker.lua
 --- OLD
-                b.logIndex = line.logIndex
+                b.logIndex, b.questID = line.logIndex, not line.sampleItem and line.questID or nil
 --- NEW
-                b.logIndex = line.logIndex
+                b.logIndex, b.questID = line.logIndex, not line.sampleItem and line.questID or nil
                 -- LOCAL FIX: set when the item came from Questie's database (tooltip and cooldown by item ID)
                 b.localItemID = (not line.sampleItem and line.logIndex and not GetQuestLogSpecialItemInfo(line.logIndex)) and tonumber(itemID) or nil
 === END

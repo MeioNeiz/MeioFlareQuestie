@@ -278,7 +278,12 @@ local function DBNearest(questID)
     end
     -- "explore": text and spots
     local trigger = Field("Quest", questID, "triggerEnd")
-    if type(trigger) == "table" and not Finished(blizz, trigger[1]) then
+    -- triggerEnd's text is English: on other clients only the event objective's flag tells
+    local eventDone = false
+    for _, o in ipairs(blizz) do
+        if o.type == "event" and o.finished then eventDone = true end
+    end
+    if type(trigger) == "table" and not eventDone and not Finished(blizz, trigger[1]) then
         Consider(best, trigger[2], trigger[1], px, py, pi)
     end
     return best.spawn, best.zone, best.name, best.dist
@@ -573,9 +578,10 @@ local function AddLevelLines(questID)
     end
     local kinds = {}
     local tag = C_QuestLog.GetQuestTagInfo and C_QuestLog.GetQuestTagInfo(questID)
-    if tag and tag.isElite then kinds[#kinds + 1] = "Elite" end
+    if tag and tag.isElite then kinds[#kinds + 1] = ELITE or "Elite" end
     local tagName = tag and tag.tagName
-    if tagName and tagName ~= "" and not (tag.isElite and tagName == "Elite") then
+    if tagName and tagName ~= "" and not (tag.isElite and (tagName == "Elite"
+            or tagName == ELITE)) then
         kinds[#kinds + 1] = tagName
     end
     if (info.suggestedGroup or 0) > 1 then
@@ -1200,11 +1206,29 @@ local function MagnifierGlyph(n)
     })
 end
 
+local MAGNIFIER = "Interface\\AddOns\\MeioFlareQuestie\\Media\\Magnifier"
+
+local function NewSearchButton(head)
+    local C, Build = OT.Constants or {}, OT.Build or {}
+    if Build.GridGlyph or not Build.IconButton then
+        local b = OT.CreateBoxButton(head, nil, C.BOX or 12)
+        b.glyph = MagnifierGlyph
+        b:Layout()
+        return b
+    end
+    -- FlareUI 7.1.7+: header icons are white .tga files from its own Media folder, which has
+    -- no magnifier. Built as its funnel, then given ours; it only re-applies on a glyph change
+    local b = Build.IconButton(head, C.BOX or 14)
+    b.glyph = (Build.GLYPHS or {}).funnel or "QTFilter"
+    b:Layout()
+    for _, tex in ipairs({ b.icon, b.icon.FlareUI_Shadow, b.icon.FlareUI_Light }) do
+        tex:SetTexture(MAGNIFIER)
+    end
+    return b
+end
+
 local function CreateSearch(head)
-    local C = OT.Constants or {}
-    searchButton = OT.CreateBoxButton(head, nil, C.BOX or 12)
-    searchButton.glyph = MagnifierGlyph
-    searchButton:Layout()
+    searchButton = NewSearchButton(head)
     searchButton:SetScript("OnClick", function()
         if searchBox:IsShown() then CloseSearch() else OpenSearch(true) end
         GameTooltip:Hide()

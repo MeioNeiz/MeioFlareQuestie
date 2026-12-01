@@ -1,5 +1,11 @@
 # MeioFlareQuestie
 
+## 1.3.2
+
+- FlareUI 7.1.7 and newer: the tracker's search button shows its magnifier again
+- Event objectives ("Explore ...") count as done on non-English clients too
+- Elite quests are labelled in your client's language
+
 ## 1.3.1
 
 - Settings: the switch for the star on quests new on Forever is now called "Star new quests"
