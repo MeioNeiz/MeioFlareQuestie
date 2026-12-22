@@ -16,6 +16,11 @@
       "description": "FlareUI's quest tracker alone, then with yards to each quest and the NPC to return to"
     },
     {
+      "file": "quest-card.png",
+      "title": "Quest card",
+      "description": "Yards to each objective, the mobs that drop its items and how often, and who to hand in to. Off by default: turn it on with /flarequestie card on"
+    },
+    {
       "file": "tooltip-objective.png",
       "title": "Nearest objective",
       "description": "A quest's tooltip with its nearest objective, how far and which way"
