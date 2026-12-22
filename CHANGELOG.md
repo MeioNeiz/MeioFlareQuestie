@@ -1,5 +1,16 @@
 # MeioFlareQuestie
 
+## 1.4.0
+
+- New, all off at first (Esc > Options > AddOns > MeioFlareQuestie, or the commands):
+  - Quest card (`/flarequestie card on`): hover a quest for the yards to each objective, the
+    mobs its items drop from with drop rates, who to hand in to, level, XP and reputation,
+    and the steps of its chain (Shift: the whole chain)
+  - Colour names (`/flarequestie colours on`): mobs, items, things to use and the hand-in NPC
+    each in their own colour in the tracker's objectives
+  - Bank counts (`/flarequestie bank on`): how many of a quest's items are in your bank.
+    Needs MeioBags or Syndicator, and one visit to the bank
+
 ## 1.3.2
 
 - FlareUI 7.1.7 and newer: the tracker's search button shows its magnifier again

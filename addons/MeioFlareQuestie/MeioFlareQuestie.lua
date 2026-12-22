@@ -541,6 +541,176 @@ local function MarkLogFull()
     end
 end
 
+--------------------------------------------------
+-- Bank counts: "+5 bank" at the right of an item objective ("3/8 Rocket Car Parts"), green
+-- when bags and bank together finish it. The quest counts bags only, so the bank is read
+-- from a saved copy: MeioBags', else Syndicator's (bank bags and bank tabs).
+--------------------------------------------------
+-- saved copies change after their own bag events, so this is read again at most this often
+local BANK_TTL = 5
+local BANK_ENOUGH, BANK_SHORT = { 0.5, 1, 0.5 }, { 0.6, 0.6, 0.6 }
+local bankByName, bankAt, bankSource
+
+local function AddBankItem(out, id, link, count)
+    local name = type(link) == "string" and link:match("|h%[(.-)%]|h")
+        or id and C_Item.GetItemNameByID(id)
+    if type(count) ~= "number" then return end
+    if name then out.names[name] = (out.names[name] or 0) + count end
+    if id then out.ids[id] = (out.ids[id] or 0) + count end
+end
+
+-- nil when MeioBags isn't loaded or has never seen this character's bank
+local function MeioBagsBank()
+    local api = rawget(_G, "MeioBags")
+    if type(api) ~= "table" or type(api.Characters) ~= "function"
+            or type(api.Items) ~= "function" then
+        return nil
+    end
+    local ok, chars = pcall(api.Characters)
+    for _, c in ipairs(ok and type(chars) == "table" and chars or {}) do
+        if c.me then
+            local got, items = pcall(api.Items, c.key, "bank")
+            if not got or type(items) ~= "table" then return nil end
+            local out = { names = {}, ids = {} }
+            for _, it in ipairs(items) do AddBankItem(out, it.id, it.link, it.count) end
+            return out
+        end
+    end
+end
+
+local function SyndicatorBank()
+    local S = rawget(_G, "Syndicator")
+    local api = type(S) == "table" and S.API
+    if type(api) ~= "table" or type(api.GetCurrentCharacter) ~= "function"
+            or type(api.GetByCharacterFullName) ~= "function" then
+        return nil
+    end
+    local ok, me = pcall(api.GetCurrentCharacter)
+    if not ok or not me then return nil end
+    local got, data = pcall(api.GetByCharacterFullName, me)
+    if not got or type(data) ~= "table" then return nil end
+    local out, seen = { names = {}, ids = {} }, false
+    local function Slots(slots)
+        for _, it in pairs(type(slots) == "table" and slots or {}) do
+            seen = true
+            if type(it) == "table" and it.itemID then
+                AddBankItem(out, it.itemID, it.itemLink, it.itemCount)
+            end
+        end
+    end
+    for _, bag in pairs(type(data.bank) == "table" and data.bank or {}) do Slots(bag) end
+    for _, tab in pairs(type(data.bankTabs) == "table" and data.bankTabs or {}) do
+        Slots(type(tab) == "table" and tab.slots)
+    end
+    -- no slot at all, not even an empty one: this character's bank was never opened
+    return seen and out or nil
+end
+
+local function BankCounts()
+    local now = GetTime()
+    if bankByName and now - bankAt < BANK_TTL then return bankByName end
+    bankByName, bankSource = MeioBagsBank(), "MeioBags"
+    if not bankByName then bankByName, bankSource = SyndicatorBank(), "Syndicator" end
+    if not bankByName then bankByName, bankSource = { names = {}, ids = {} }, nil end
+    bankAt = now
+    return bankByName
+end
+
+-- how many of the item objective called name are in the bank: by the quest's own item where
+-- QuestieDB knows it (different items share names), else by name
+local function InBank(questID, name)
+    local bank = BankCounts()
+    local objectives = Field("Quest", questID, "objectives")
+    local id
+    for _, e in ipairs(type(objectives) == "table" and objectives[3] or {}) do
+        if Field("Item", e[1], "name") == name then
+            -- two of the quest's items share the name: no telling which line is which
+            if id then return nil end
+            id = e[1]
+        end
+    end
+    if id then return bank.ids[id] end
+    return bank.names[name]
+end
+
+-- "3/8 Rocket Car Parts" (Forever) or "Rocket Car Parts: 3/8" -> name, have, need
+local function ObjectiveCount(text)
+    if type(text) ~= "string" then return nil end
+    local have, need, name = text:match("^(%d+)%s*/%s*(%d+)%s+(.-)%s*$")
+    if not have then name, have, need = text:match("^(.-):%s*(%d+)%s*/%s*(%d+)%s*$") end
+    if have then return name, tonumber(have), tonumber(need) end
+end
+
+local function IsItemObjective(questID, text)
+    for _, obj in ipairs(C_QuestLog.GetQuestObjectives(questID) or {}) do
+        if obj.text == text then return obj.type == "item" end
+    end
+    return false
+end
+
+-- the API lists only quest titles, so objective lines come from the tracker's own frames
+-- other: also called for the rest (titles, headings), which reuse objective frames
+local function ForObjectiveLines(fn, other)
+    local holder = _G.FlareUI_ObjectiveTracker
+    if not holder then return end
+    for _, child in ipairs({ holder:GetChildren() }) do
+        local content = child:IsObjectType("ScrollFrame") and child:GetScrollChild()
+        if content then
+            for _, line in ipairs({ content:GetChildren() }) do
+                if line.text and line.kind == "objective" then
+                    fn(line)
+                elseif other then
+                    other(line)
+                end
+            end
+        end
+    end
+end
+
+local function UpdateBank()
+    local holder = _G.FlareUI_ObjectiveTracker
+    local counts = db and db.bank and holder and holder:IsVisible()
+    ForObjectiveLines(function(line)
+        local name, have, need
+        -- FlareUI's own text: the painted names (PaintRows) carry colour codes
+        local text = line.ftText or line.text:GetText()
+        if counts and line:IsShown() and line.questID and IsItemObjective(line.questID, text) then
+            name, have, need = ObjectiveCount(text)
+        end
+        local n = name and have < need and InBank(line.questID, name)
+        local label = line.fqBank
+        if not (n and n > 0) then
+            if label then label:Hide() end
+            return
+        end
+        if not label then
+            label = line:CreateFontString(nil, "OVERLAY")
+            label:SetPoint("RIGHT", line, "RIGHT", 0, 0)
+            label:SetJustifyH("RIGHT")
+            line.fqBank = label
+        end
+        local face, size, flags = line.text:GetFont()
+        if face then label:SetFont(face, size, flags) end
+        label:SetShadowOffset(line.text:GetShadowOffset())
+        label:SetShadowColor(line.text:GetShadowColor())
+        label:SetText(("+%d bank"):format(n))
+        local c = have + n >= need and BANK_ENOUGH or BANK_SHORT
+        label:SetTextColor(c[1], c[2], c[3])
+        -- a wrapped objective measures its full length, so it never fits
+        local room = line:GetWidth() - line.text:GetStringWidth() - label:GetStringWidth()
+        label:SetShown(room >= 6)
+    end, function(line)
+        if line.fqBank then line.fqBank:Hide() end
+    end)
+end
+
+local function BankChanged()
+    C_Timer.After(0.5, function()
+        bankByName = nil
+        UpdateBank()
+    end)
+end
+
 local ITEM_BUTTON = "MeioFlareQuestieItemButton"
 local ITEM_BINDING = "CLICK " .. ITEM_BUTTON .. ":LeftButton"
 -- questID and itemID on the quest item key (set below, read by the tooltip)
@@ -640,13 +810,547 @@ local function AddChainLines(questID)
     end
 end
 
+--------------------------------------------------
+-- The quest card: FlareUI's quest tooltip rebuilt around what the quest asks. Names painted
+-- (mobs, items, things to use, the hand-in NPC), each objective with yards to its nearest
+-- source and where items drop, the hand-in, a facts line (level, XP, tags, reputation) and
+-- the chain the quest is part of. FlareUI's own rewards and party lines stay as they are.
+--------------------------------------------------
+local MOB, ITEM, THING, NPC = "ff8c73", "ffd966", "73c7ff", "80ff80"
+local CHECK = "|TInterface\\RaidFrame\\ReadyCheck-Ready:12|t"
+local DROPS_SHOWN = 3
+-- a name in its colour, plain with Colour names off
+local function Tinted(colour, name)
+    return db.paint and ("|cff" .. colour .. name .. "|r") or name
+end
+local CHAIN_BEFORE, CHAIN_AFTER = 1, 3
+local DIFFICULTY_WORD = { [0] = "trivial", [1] = "easy", [2] = "even", [3] = "hard",
+    [4] = "too hard" }
+
+-- names: { { name, colour } }; longest first, so "Mottled Raptor" wins over "Raptor"
+local function Paint(text, names)
+    if type(text) ~= "string" or text == "" or not names or #names == 0 then return text end
+    local lower, spans = text:lower(), {}
+    for _, n in ipairs(names) do
+        local key, from = n[1]:lower(), 1
+        while true do
+            local s, e = lower:find(key, from, true)
+            if not s then break end
+            local free = true
+            for _, sp in ipairs(spans) do
+                if s <= sp[2] and e >= sp[1] then
+                    free = false
+                    break
+                end
+            end
+            if free then spans[#spans + 1] = { s, e, n[2] } end
+            from = e + 1
+        end
+    end
+    if #spans == 0 then return text end
+    table.sort(spans, function(a, b) return a[1] < b[1] end)
+    local out, at = {}, 1
+    for _, sp in ipairs(spans) do
+        out[#out + 1] = text:sub(at, sp[1] - 1)
+        out[#out + 1] = "|cff" .. sp[3] .. text:sub(sp[1], sp[2]) .. "|r"
+        at = sp[2] + 1
+    end
+    out[#out + 1] = text:sub(at)
+    return table.concat(out)
+end
+
+local function Objectives(questID)
+    local o = Field("Quest", questID, "objectives")
+    return type(o) == "table" and o or {}
+end
+
+local function Finishers(questID)
+    local by = Field("Quest", questID, "finishedBy")
+    return type(by) == "table" and by[1] or {}, type(by) == "table" and by[2] or {}
+end
+
+local namesCache = {}
+local function QuestNames(questID)
+    local names = namesCache[questID]
+    if names then return names end
+    names = {}
+    local seen = {}
+    local function Add(name, colour)
+        if type(name) == "string" and #name >= 3 and not seen[name:lower()] then
+            seen[name:lower()] = true
+            names[#names + 1] = { name, colour }
+        end
+    end
+    local o = Objectives(questID)
+    for _, e in ipairs(o[1] or {}) do
+        Add(Field("Npc", e[1], "name"), MOB)
+        Add(e[2], MOB)
+    end
+    for _, e in ipairs(o[2] or {}) do Add(Field("Object", e[1], "name"), THING) end
+    for _, e in ipairs(o[3] or {}) do Add(Field("Item", e[1], "name"), ITEM) end
+    local npcs = Finishers(questID)
+    for _, npcID in ipairs(npcs) do Add(Field("Npc", npcID, "name"), NPC) end
+    table.sort(names, function(a, b) return #a[1] > #b[1] end)
+    namesCache[questID] = names
+    return names
+end
+
+-- QuestieDB keeps two drop tables as Lua source: cmangos' (items that drop only while on the
+-- quest, so its rates are the ones that hold for you) before Wowhead's (diluted by players
+-- who weren't on it). Its corrections go before both: a rate, or a negative key saying which
+-- table to believe. Only the item asked for is read out of the source.
+local DROP_SOURCES = { "cmangosData", "wowheadData" }
+local WOWHEAD_RATE = -1 -- QuestieDB's dropCorrectionKeys.WOWHEAD
+local ratesCache = {}
+local function DropRates(itemID)
+    local hit = ratesCache[itemID]
+    if hit ~= nil then return hit or nil end
+    local module = Support("QuestieClassicItemDrops")
+    local tables = {}
+    for _, key in ipairs(DROP_SOURCES) do
+        local source = module and module[key]
+        local s = type(source) == "string" and source:find("\n%s*%[" .. itemID .. "%]%s*=%s*{")
+        local e = s and source:find("}", s, true)
+        local chunk = e and loadstring("return {" .. source:sub(s, e) .. "}")
+        local ok, t = pcall(chunk or error)
+        if ok and type(t) == "table" and type(t[itemID]) == "table" then
+            tables[key] = t[itemID]
+        end
+    end
+    local wowhead = tables.wowheadData or {}
+    local rates = {}
+    for npcID, rate in pairs(wowhead) do rates[npcID] = rate end
+    for npcID, rate in pairs(tables.cmangosData or {}) do rates[npcID] = rate end
+    local fixes = Support("QuestieItemDropCorrections")
+    fixes = fixes and type(fixes.Era) == "table" and fixes.Era[itemID]
+    for npcID, fix in pairs(type(fixes) == "table" and fixes or {}) do
+        if type(fix) == "number" then
+            if fix >= 0 then
+                rates[npcID] = fix
+            elseif fix == WOWHEAD_RATE and wowhead[npcID] then
+                rates[npcID] = wowhead[npcID]
+            end
+        end
+    end
+    ratesCache[itemID] = rates
+    return rates
+end
+
+local function Percent(rate)
+    rate = math.abs(rate)
+    if rate >= 10 or rate == math.floor(rate) then return ("%d%%"):format(rate + 0.5) end
+    return ("%.1f%%"):format(rate)
+end
+
+-- the DB entry a log objective is about: its text names the NPC, object or item. The length
+-- of the longest name in it: "Large Soran'ruk Fragment" also contains "Soran'ruk Fragment"
+local function Mentions(text, ...)
+    text = text:lower()
+    local longest = 0
+    for i = 1, select("#", ...) do
+        local name = select(i, ...)
+        if type(name) == "string" and name ~= "" and text:find(name:lower(), 1, true) then
+            longest = math.max(longest, #name)
+        end
+    end
+    return longest
+end
+
+-- the entry of list (kind's IDs) the text names best, and the length of that name
+local function BestEntry(text, kind, list)
+    local best, longest = nil, 0
+    for _, e in ipairs(list or {}) do
+        local n = Mentions(text, Field(kind, e[1], "name"), e[2])
+        if n > longest then best, longest = e, n end
+    end
+    return best, longest
+end
+
+-- one objective: kind ("kill", "loot", "use", "go"), nearest { spawn, zone, name, dist },
+-- and for items the droppers line
+local function ObjectiveTarget(questID, obj)
+    local text = type(obj.text) == "string" and obj.text or ""
+    local o = Objectives(questID)
+    local best, px, py, pi = {}, PlayerWorld()
+    local trigger = Field("Quest", questID, "triggerEnd")
+    if obj.type == "event" and type(trigger) == "table" then
+        Consider(best, trigger[2], trigger[1], px, py, pi)
+        return "go", best
+    end
+    local npc, npcFit = BestEntry(text, "Npc", o[1])
+    local object, objectFit = BestEntry(text, "Object", o[2])
+    local item, itemFit = BestEntry(text, "Item", o[3])
+    if npc and npcFit >= objectFit and npcFit >= itemFit then
+        ConsiderNpc(best, npc[1], false, px, py, pi)
+        return "kill", best
+    elseif object and objectFit >= itemFit then
+        ConsiderObject(best, object[1], px, py, pi)
+        return "use", best
+    elseif item then
+        local itemID = item[1]
+        local rates, from = DropRates(itemID) or {}, {}
+        for _, npcID in ipairs(Field("Item", itemID, "npcDrops") or {}) do
+            ConsiderNpc(best, npcID, false, px, py, pi)
+            local name = Field("Npc", npcID, "name")
+            if name then from[#from + 1] = { name = name, rate = rates[npcID] } end
+        end
+        table.sort(from, function(a, b) return (a.rate or 0) > (b.rate or 0) end)
+        local parts = {}
+        for i = 1, math.min(#from, DROPS_SHOWN) do
+            local f = from[i]
+            parts[i] = Tinted(MOB, f.name) .. (f.rate and (" " .. Percent(f.rate)) or "")
+        end
+        if #from > DROPS_SHOWN then parts[#parts + 1] = ("%d more"):format(#from - DROPS_SHOWN) end
+        local vendors = {}
+        for _, npcID in ipairs(Field("Item", itemID, "vendors") or {}) do
+            if Friendly(npcID) then
+                ConsiderNpc(best, npcID, true, px, py, pi)
+                local name = Field("Npc", npcID, "name")
+                if name and #vendors < 2 then vendors[#vendors + 1] = Tinted(NPC, name) end
+            end
+        end
+        local objects = {}
+        for _, objectID in ipairs(Field("Item", itemID, "objectDrops") or {}) do
+            ConsiderObject(best, objectID, px, py, pi)
+            local name = Field("Object", objectID, "name")
+            if name and #objects < 2 then objects[#objects + 1] = Tinted(THING, name) end
+        end
+        local sub
+        if #parts > 0 then
+            sub = "from " .. table.concat(parts, ", ")
+        elseif #objects > 0 then
+            sub = "from " .. table.concat(objects, ", ")
+        end
+        if #vendors > 0 then
+            sub = (sub and (sub .. "; ") or "") .. "buy from " .. table.concat(vendors, ", ")
+        end
+        return "loot", best, sub
+    end
+    return nil, best
+end
+
+-- "312 yd NE" in this zone, "Wetlands 6.6k yd" in another, "Wetlands" off this continent
+local function WhereText(best)
+    local yards = Yards(best.dist)
+    local zone = best.zone and best.zone ~= PlayerAreaID() and ZoneName(best.zone)
+    if zone then return yards and (zone .. " " .. yards) or zone end
+    if yards then return yards .. " " .. (Compass(best.spawn, best.zone) or "") end
+end
+
+local function HandIn(questID)
+    local best, px, py, pi = {}, PlayerWorld()
+    local npcs, objects = Finishers(questID)
+    for _, npcID in ipairs(npcs) do ConsiderNpc(best, npcID, true, px, py, pi) end
+    for _, objectID in ipairs(objects) do ConsiderObject(best, objectID, px, py, pi) end
+    if best.name then return best end
+end
+
+local function FactionName(factionID)
+    if C_Reputation and C_Reputation.GetFactionDataByID then
+        local data = C_Reputation.GetFactionDataByID(factionID)
+        if data and data.name and data.name ~= "" then return data.name end
+    end
+    local name = GetFactionInfoByID and GetFactionInfoByID(factionID)
+    return name ~= "" and name or nil
+end
+
+local function Hex(c)
+    local function Byte(v) return math.floor((v or 1) * 255 + 0.5) end
+    return ("%02x%02x%02x"):format(Byte(c.r), Byte(c.g), Byte(c.b))
+end
+
+-- "Level 24 (even) · 1,550 XP · Elite · +100 Stormwind"; XP left out when FlareUI's
+-- rewards already list it
+local function FactsLine(questID, rewardsHaveXP)
+    local parts = {}
+    local logIndex = C_QuestLog.GetLogIndexForQuestID(questID)
+    local info = logIndex and C_QuestLog.GetInfo(logIndex)
+    local level = info and (info.difficultyLevel or info.level)
+    if not (level and level > 0) then level = Field("Quest", questID, "questLevel") end
+    if level and level > 0 then
+        local diff = C_PlayerInfo.GetContentDifficultyQuestForPlayer
+            and C_PlayerInfo.GetContentDifficultyQuestForPlayer(questID)
+        local c = diff and GetDifficultyColor and GetDifficultyColor(diff)
+            or GetQuestDifficultyColor(level)
+        local words = diff and DIFFICULTY_WORD[diff]
+        parts[#parts + 1] = "|cff" .. Hex(c) .. ("Level %d"):format(level)
+            .. (words and (" (" .. words .. ")") or "") .. "|r"
+    end
+    local xp = QuestXP(questID)
+    if xp > 0 and not rewardsHaveXP then parts[#parts + 1] = BreakUpLargeNumbers(xp) .. " XP" end
+    local tag = C_QuestLog.GetQuestTagInfo and C_QuestLog.GetQuestTagInfo(questID)
+    if tag and tag.isElite then parts[#parts + 1] = ELITE or "Elite" end
+    local tagName = tag and tag.tagName
+    if tagName and tagName ~= "" and not (tag.isElite and (tagName == "Elite" or tagName == ELITE)) then
+        parts[#parts + 1] = tagName
+    end
+    if info and (info.suggestedGroup or 0) > 1 then
+        parts[#parts + 1] = ("group of %d"):format(info.suggestedGroup)
+    end
+    local rep = Field("Quest", questID, "reputationReward")
+    for _, r in ipairs(type(rep) == "table" and rep or {}) do
+        local name = r[1] and FactionName(r[1])
+        if name and r[2] and r[2] ~= 0 then
+            parts[#parts + 1] = ("%+d %s"):format(r[2], name)
+        end
+    end
+    if #parts > 0 then return table.concat(parts, " · ") end
+end
+
+-- the quests before (each the one whose nextQuestInChain is the next) and after this one
+local function ChainSteps(questID)
+    local steps, seen, id = {}, { [questID] = true }, questID
+    local Done = C_QuestLog.IsQuestFlaggedCompleted or nop
+    for _ = 1, CHAIN_MAX do
+        -- of alternatives (a quest per class or faction), the one you did
+        local prev
+        for _, key in ipairs({ "preQuestSingle", "preQuestGroup" }) do
+            for _, p in ipairs(Field("Quest", id, key) or {}) do
+                if Field("Quest", p, "nextQuestInChain") == id
+                        and (not prev or (Done(p) and not Done(prev))) then
+                    prev = p
+                end
+            end
+        end
+        if not prev or seen[prev] then break end
+        seen[prev] = true
+        table.insert(steps, 1, prev)
+        id = prev
+    end
+    local here = #steps + 1
+    steps[here] = questID
+    id = Field("Quest", questID, "nextQuestInChain")
+    while id and id > 0 and not seen[id] and #steps < CHAIN_MAX do
+        seen[id] = true
+        steps[#steps + 1] = id
+        id = Field("Quest", id, "nextQuestInChain")
+    end
+    if #steps < 2 then return nil end
+    return steps, here
+end
+
+local function StarterText(questID, after)
+    local by = Field("Quest", questID, "startedBy")
+    local npcID = type(by) == "table" and by[1] and by[1][1]
+    if not npcID then return nil end
+    local finisher = Finishers(after)[1]
+    if finisher == npcID then return nil end
+    local name = Field("Npc", npcID, "name")
+    if not name then return nil end
+    local best, px, py, pi = {}, PlayerWorld()
+    ConsiderNpc(best, npcID, true, px, py, pi)
+    local zone = best.zone and ZoneName(best.zone)
+    return "starts at " .. Tinted(NPC, name) .. (zone and (", " .. zone) or "")
+end
+
+local function AddChain(questID, all)
+    local steps, here = ChainSteps(questID)
+    if not steps then return false end
+    local n = NORMAL_FONT_COLOR
+    GameTooltip:AddLine(("Chain: step %d of %d"):format(here, #steps), n.r, n.g, n.b)
+    local first = all and 1 or math.max(1, here - CHAIN_BEFORE)
+    local last = all and #steps or math.min(#steps, here + CHAIN_AFTER)
+    if first > 1 then
+        GameTooltip:AddLine(("  %d earlier steps"):format(first - 1), 0.6, 0.6, 0.6)
+    end
+    local xpLeft = 0
+    for i = here, #steps do xpLeft = xpLeft + QuestXP(steps[i]) end
+    for i = first, last do
+        local id = steps[i]
+        local name = Field("Quest", id, "name") or "?"
+        local level = Field("Quest", id, "questLevel")
+        local label = ("%d. %s"):format(i, name) .. (level and level > 0 and (" (" .. level .. ")") or "")
+        if i == here then
+            GameTooltip:AddDoubleLine("  " .. label, "this quest", 1, 1, 1, 0.6, 0.6, 0.6)
+        elseif C_QuestLog.IsQuestFlaggedCompleted and C_QuestLog.IsQuestFlaggedCompleted(id) then
+            GameTooltip:AddLine("  " .. CHECK .. " " .. label, 0.6, 0.6, 0.6)
+        elseif i < here then
+            GameTooltip:AddLine("  " .. label, 0.6, 0.6, 0.6)
+        elseif C_QuestLog.IsOnQuest(id) then
+            GameTooltip:AddDoubleLine("  " .. label, "in your log", 1, 1, 1, 0.6, 0.6, 0.6)
+        else
+            local c = level and level > 0 and GetQuestDifficultyColor(level) or HIGHLIGHT_FONT_COLOR
+            local xp = QuestXP(id)
+            GameTooltip:AddDoubleLine("  " .. label, xp > 0 and (BreakUpLargeNumbers(xp) .. " XP") or "",
+                c.r, c.g, c.b, 0.6, 0.6, 0.6)
+            if i == here + 1 then
+                local starter = StarterText(id, steps[i - 1])
+                if starter then GameTooltip:AddLine("      " .. starter, 0.6, 0.6, 0.6) end
+            end
+        end
+    end
+    if last < #steps then
+        GameTooltip:AddLine(("  then %d more"):format(#steps - last), 0.6, 0.6, 0.6)
+    end
+    if xpLeft > 0 and here < #steps then
+        GameTooltip:AddLine("Chain XP left: " .. BreakUpLargeNumbers(xpLeft), 0.6, 0.6, 0.6)
+    end
+    return true
+end
+
+local function CaptureTooltip()
+    local lines = {}
+    for i = 1, GameTooltip:NumLines() do
+        local left, right = _G["GameTooltipTextLeft" .. i], _G["GameTooltipTextRight" .. i]
+        local e = { text = left and left:GetText() or "" }
+        if left then e.r, e.g, e.b = left:GetTextColor() end
+        local rt = right and right:IsShown() and right:GetText()
+        if rt and rt ~= "" then
+            e.right = rt
+            e.rr, e.rg, e.rb = right:GetTextColor()
+        end
+        lines[#lines + 1] = e
+    end
+    return lines
+end
+
+local function PutLine(e, wrap)
+    if e.right then
+        GameTooltip:AddDoubleLine(e.text, e.right, e.r, e.g, e.b, e.rr, e.rg, e.rb)
+    else
+        GameTooltip:AddLine(e.text, e.r, e.g, e.b, wrap)
+    end
+end
+
+local function IsBlank(e) return e and not e.right and (e.text == " " or e.text == "") end
+
+local function AddFooter(questID, shift)
+    GameTooltip:AddLine(" ")
+    if db.forever and ForeverQuest(questID) then
+        GameTooltip:AddLine(FOREVER_MARK:format(FOREVER_ATLAS, 12, 12):sub(2)
+            .. " New on Forever", 0.4, 0.8, 1)
+    end
+    local key = keyed.questID == questID and ItemKey()
+    if key then
+        GameTooltip:AddLine(HINT .. "Item on your quest item key: " .. key .. "|r")
+    end
+    if shift then
+        local clicks = OT.LocalHooks and "Alt-click: map. Ctrl-click: focus. Right-click: menu."
+            or "Ctrl-click: focus. Right-click: menu."
+        GameTooltip:AddLine(clicks, 0.6, 0.6, 0.6, true)
+    elseif not GameTooltip.meioShiftHint then
+        GameTooltip.meioShiftHint = true
+        GameTooltip:AddLine(HINT .. "Shift: more|r")
+    end
+end
+
+-- FlareUI's tooltip: title, the objective summary, a blank, the objectives (or "ready"), then
+-- blank-led blocks (rewards, party, not tracked). Anything else: false, and the plain lines go
+-- on instead.
+local function BuildCard(questID, shift)
+    local lines = CaptureTooltip()
+    local blank
+    for i = 2, #lines do
+        if IsBlank(lines[i]) then
+            blank = i
+            break
+        end
+    end
+    if not blank or blank > 3 then return false end
+    local rest = #lines + 1
+    for i = blank + 1, #lines do
+        if IsBlank(lines[i]) then
+            rest = i
+            break
+        end
+    end
+    local rewardsHaveXP = false
+    for i = rest, #lines do
+        if lines[i].text:find("%d XP$") then rewardsHaveXP = true end
+    end
+    local names = db.paint and QuestNames(questID) or nil
+    local complete = C_QuestLog.IsComplete(questID)
+
+    GameTooltip:ClearLines()
+    GameTooltip.fqAdded = true
+    PutLine(lines[1])
+    if blank == 3 then
+        lines[2].text = Paint(lines[2].text, names)
+        PutLine(lines[2], true)
+    end
+    local facts = FactsLine(questID, rewardsHaveXP)
+    if facts then GameTooltip:AddLine(facts, 1, 1, 1) end
+    GameTooltip:AddLine(" ")
+
+    if complete then
+        for i = blank + 1, rest - 1 do PutLine(lines[i]) end
+    else
+        local targets = {}
+        for _, obj in ipairs(C_QuestLog.GetQuestObjectives(questID) or {}) do
+            if obj.text and obj.text ~= "" then
+                local t = { obj = obj }
+                if not obj.finished then
+                    t.kind, t.best, t.sub = ObjectiveTarget(questID, obj)
+                end
+                targets[#targets + 1] = t
+            end
+        end
+        local nearest
+        for _, t in ipairs(targets) do
+            local d = t.best and t.best.dist
+            if d and d < OTHER_PLACE and (not nearest or d < nearest.best.dist) then nearest = t end
+        end
+        for _, t in ipairs(targets) do
+            if t.obj.finished then
+                GameTooltip:AddLine(CHECK .. " " .. t.obj.text, 0.6, 0.6, 0.6)
+            else
+                local where = t.best and t.best.name and WhereText(t.best)
+                local c = t == nearest and 1 or 0.6
+                local text = "- " .. Paint(t.obj.text, names)
+                if where then
+                    GameTooltip:AddDoubleLine(text, where, 1, 1, 1, c, c, c)
+                else
+                    GameTooltip:AddLine(text, 1, 1, 1)
+                end
+                if db.bank and t.obj.type == "item" then
+                    local name, have, need = ObjectiveCount(t.obj.text)
+                    local saved = name and have < need and InBank(questID, name)
+                    if saved and saved > 0 then
+                        local left = need - have - saved
+                        local hint = left > 0 and ("%d still needed"):format(left)
+                            or ("collect %d from bank"):format(need - have)
+                        GameTooltip:AddLine(("    Saved bank: %d, %s"):format(saved, hint),
+                            0.8, 0.8, 0.8, true)
+                    end
+                end
+                if t.sub then GameTooltip:AddLine("    " .. t.sub, 0.6, 0.6, 0.6, true) end
+            end
+        end
+        if #targets == 0 then
+            for i = blank + 1, rest - 1 do PutLine(lines[i]) end
+        end
+    end
+    local hand = HandIn(questID)
+    if hand then
+        local n = NORMAL_FONT_COLOR
+        local where = WhereText(hand)
+        local left = "Hand in: " .. Tinted(NPC, hand.name)
+        local c = complete and 1 or 0.6
+        GameTooltip:AddDoubleLine(left, where or "", n.r, n.g, n.b, c, c, c)
+    end
+
+    if ChainSteps(questID) then
+        GameTooltip:AddLine(" ")
+        AddChain(questID, shift)
+    end
+    for i = rest, #lines do PutLine(lines[i]) end
+    AddFooter(questID, shift)
+    GameTooltip:Show()
+    return true
+end
+
 local function AddQuestieLines()
     local line = GameTooltip:GetOwner() --[[@as FQLine?]]
     if GameTooltip.fqAdded or not IsTrackerLine(line) then return end
     GameTooltip.fqAdded = true
     local questID = line.questID
-    local spawn, zone, name, dist = Nearest(questID)
     local shift = IsShiftKeyDown()
+    if db.card and QDB() and Field("Quest", questID, "name") then
+        local ok, built = pcall(BuildCard, questID, shift)
+        if ok and built then return end
+        if not ok then geterrorhandler()(built) end
+    end
+    local spawn, zone, name, dist = Nearest(questID)
     GameTooltip:AddLine(" ")
     if db.forever and ForeverQuest(questID) then
         GameTooltip:AddLine(FOREVER_MARK:format(FOREVER_ATLAS, 12, 12):sub(2)
@@ -686,6 +1390,27 @@ local function AddQuestieLines()
         GameTooltip:AddLine(HINT .. "Shift: more|r")
     end
     GameTooltip:Show()
+end
+
+--------------------------------------------------
+-- Names painted in the tracker's objective lines (unfinished ones; FlareUI greys the rest).
+-- FlareUI writes a line's text only when it changes (ftText), so the paint stays until then.
+--------------------------------------------------
+local function PaintRows()
+    local on = db and db.paint
+    ForObjectiveLines(function(line)
+        local original = line.ftText
+        if type(original) ~= "string" then return end
+        local want = original
+        if on and line:IsShown() and line.questID and QDB() then
+            local finished = false
+            for _, obj in ipairs(C_QuestLog.GetQuestObjectives(line.questID) or {}) do
+                if obj.text == original and obj.finished then finished = true end
+            end
+            if not finished then want = Paint(original, QuestNames(line.questID)) end
+        end
+        if line.text:GetText() ~= want then line.text:SetText(want) end
+    end)
 end
 
 -- Shift pressed or let go over a quest: FlareUI builds its tooltip only on entering a
@@ -1304,6 +2029,9 @@ local function InitDB()
     if db.distance == nil then db.distance = true end
     -- off until its look is checked in game
     if db.forever == nil then db.forever = false end
+    if db.bank == nil then db.bank = false end
+    if db.card == nil then db.card = false end
+    if db.paint == nil then db.paint = false end
     db.dbVersion = DB_VERSION
 end
 
@@ -1339,6 +2067,8 @@ local function AfterRender()
         MarkForever()
         UpdateDistances()
     end
+    PaintRows()
+    UpdateBank()
     MarkLogFull()
     UpdateSearchCount()
     if grip then PlaceGrip() else CreateGrip() end
@@ -1363,6 +2093,12 @@ local function Setup()
         UpdateLocalCooldowns()
         UpdateRowItemCooldowns()
     end)
+    local syndicator = rawget(_G, "Syndicator")
+    local registry = type(syndicator) == "table" and syndicator.CallbackRegistry
+    if type(registry) == "table" and type(registry.RegisterCallback) == "function" then
+        pcall(registry.RegisterCallback, registry, "BagCacheUpdate", BankChanged,
+            "MeioFlareQuestie")
+    end
     hooksecurefunc(GameTooltip, "Show", AddQuestieLines)
     GameTooltip:HookScript("OnTooltipCleared", function(tt)
         tt.fqAdded, tt.meioShiftHint = nil, nil
@@ -1370,6 +2106,7 @@ local function Setup()
     C_Timer.NewTicker(1, function()
         if trackerAPI then PlaceStars() end
         UpdateDistances()
+        UpdateBank()
         UpdateItemKey()
     end)
     WarnMissingPatches()
@@ -1409,6 +2146,20 @@ local function RegisterSettings()
         .. " to its turn-in once done, at the right of its name. The nearest quest's is"
         .. " white. Needs Questie.")
 
+    local card = Settings.RegisterAddOnSetting(category, "MEIOFLAREQUESTIE_CARD",
+        "card", db, Settings.VarType.Boolean, "Quest card", false)
+    Settings.CreateCheckbox(category, card, "Hovering a quest shows what it asks for and"
+        .. " where: each objective with yards to it and the mobs its items drop from (with"
+        .. " drop rates), who to hand in to, level, XP and reputation, and the chain it is"
+        .. " part of with the quests still to come (Shift: the whole chain).")
+
+    local paint = Settings.RegisterAddOnSetting(category, "MEIOFLAREQUESTIE_PAINT",
+        "paint", db, Settings.VarType.Boolean, "Colour names", false)
+    paint:SetValueChangedCallback(function() PaintRows() end)
+    Settings.CreateCheckbox(category, paint, "Mobs to kill in red, items to loot in gold,"
+        .. " things to use in blue and the hand-in NPC in green, in the tracker's objectives"
+        .. " and the quest card.")
+
     local forever = Settings.RegisterAddOnSetting(category, "MEIOFLAREQUESTIE_FOREVER",
         "forever", db, Settings.VarType.Boolean, "Star new quests", false)
     forever:SetValueChangedCallback(function()
@@ -1417,6 +2168,14 @@ local function RegisterSettings()
     end)
     Settings.CreateCheckbox(category, forever, "A star after the name of quests new on"
         .. " Forever, the ones the original game never had.")
+
+    local bank = Settings.RegisterAddOnSetting(category, "MEIOFLAREQUESTIE_BANK",
+        "bank", db, Settings.VarType.Boolean, "Bank counts", false)
+    bank:SetValueChangedCallback(function() UpdateBank() end)
+    Settings.CreateCheckbox(category, bank, "How many of an objective's items are in your bank,"
+        .. " at the right of the objective; green when bags and bank together finish it."
+        .. " With Quest card on, hover a quest for the amount still needed."
+        .. " Needs MeioBags or Syndicator, and one visit to the bank.")
 
     local compact = Settings.RegisterAddOnSetting(category, "MEIOFLAREQUESTIE_COMPACT",
         "compact", db, Settings.VarType.Boolean, "Compact spacing", false)
@@ -1484,6 +2243,7 @@ events:SetScript("OnEvent", function(self, event, arg1)
             end)
         end
         self:RegisterEvent("BAG_UPDATE_DELAYED")
+        self:RegisterEvent("PLAYERBANKSLOTS_CHANGED")
         self:RegisterEvent("PLAYER_ENTERING_WORLD")
         self:RegisterEvent("MODIFIER_STATE_CHANGED")
     elseif event == "PLAYER_ENTERING_WORLD" then
@@ -1496,7 +2256,10 @@ events:SetScript("OnEvent", function(self, event, arg1)
         end
     elseif event == "MODIFIER_STATE_CHANGED" then
         if arg1 == "LSHIFT" or arg1 == "RSHIFT" then RefreshTooltip() end
+    elseif event == "PLAYERBANKSLOTS_CHANGED" then
+        BankChanged()
     elseif event == "BAG_UPDATE_DELAYED" then
+        BankChanged()
         -- FlareUI moves item buttons after the fight anyway
         if InCombatLockdown() then return end
         local now = ItemSignature()
@@ -1551,6 +2314,10 @@ local function Status()
     else
         Print(("Quest item key %s: no quest item in your bags."):format(Cmd(key)))
     end
+    BankCounts()
+    Print(("Bank counts %s: %s."):format(OnOff(db.bank), bankSource and ("your bank as "
+        .. bankSource .. " saved it") or "no saved bank (needs MeioBags or Syndicator, and"
+        .. " one visit to the bank)"))
     if tracker and not (tracker.sortByDistance and not tracker.zoneFirst) then
         Print(HINT .. "Tip: FlareUI Settings > Quest Tracker > Sort: Distance orders quests by"
             .. " the nearest objective.|r")
@@ -1571,8 +2338,14 @@ local function Help()
     Line("/flarequestie status", "what Questie finds for your quests, and tips")
     Line("/flarequestie distance on||off", "yards to each quest (now "
         .. OnOff(db.distance) .. ")")
+    Line("/flarequestie card on||off", "objectives, hand-in, facts and chain when hovering"
+        .. " a quest (now " .. OnOff(db.card) .. ")")
+    Line("/flarequestie colours on||off", "mobs, items and NPCs coloured in objectives (now "
+        .. OnOff(db.paint) .. ")")
     Line("/flarequestie forever on||off", "a star on quests new on Forever (now "
         .. OnOff(db.forever) .. ")")
+    Line("/flarequestie bank on||off", "items in your bank beside objectives (now "
+        .. OnOff(db.bank) .. ")")
     Line("/flarequestie compact on||off", "tighter tracker spacing, after /reload (now "
         .. OnOff(db.compact) .. ")")
     Line("/flarequestie fonts small||default", "tracker text 11/10/9 or FlareUI's 13/12/11")
@@ -1612,11 +2385,22 @@ SlashCmdList.MEIOFLAREQUESTIE = function(msg)
     elseif cmd == "distance" and (arg == "on" or arg == "off") then
         SetDistance(arg == "on")
         Print("quest distances " .. OnOff(db.distance))
+    elseif cmd == "card" and (arg == "on" or arg == "off") then
+        db.card = arg == "on"
+        Print("quest card " .. OnOff(db.card))
+    elseif (cmd == "colours" or cmd == "colors") and (arg == "on" or arg == "off") then
+        db.paint = arg == "on"
+        PaintRows()
+        Print("coloured names " .. OnOff(db.paint))
     elseif cmd == "forever" and (arg == "on" or arg == "off") then
         db.forever = arg == "on"
         MarkForever()
         Redraw()
         Print("star on Forever quests " .. OnOff(db.forever))
+    elseif cmd == "bank" and (arg == "on" or arg == "off") then
+        db.bank = arg == "on"
+        UpdateBank()
+        Print("bank counts " .. OnOff(db.bank))
     elseif cmd == "compact" and (arg == "on" or arg == "off") then
         SetCompact(arg == "on")
         if not (OT and OT.Constants) then

@@ -280,6 +280,7 @@ $retired = [ordered]@{
     TrainerCompare = 'renamed MeioTrainerCompare'
     FlareFixes = 'renamed MeioFlareFixes; would apply the same fixes twice'
     MeioTooltipFold = 'renamed MeioTooltips'
+    MeioNotes = 'folded into MeioRolls 2.0.0 (record in MeioRollsDB.notes); would note everything twice'
 }
 $wtf = Join-Path $AddOns '..\..\WTF\Account'
 $retiredDir = Join-Path $AddOns '..\RetiredAddOns'

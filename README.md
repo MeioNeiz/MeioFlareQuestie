@@ -19,6 +19,10 @@ Works on install:
   left in it
 - Quests Questie has no data for yet say so: "Not in Questie's data yet: no yards or
   turn-in"
+- Quest card (off at first): every objective with yards, which mobs drop its items and how
+  often, the hand-in NPC, XP, reputation and the whole chain
+- Also off at first: mobs, items and NPCs coloured in the objectives, and how many quest
+  items are in your bank (needs MeioBags or Syndicator)
 - The quest count turns orange at 2 free log slots and red when the log is full
 - Drag the grip in the tracker's free corner to resize it
 - Ready for Questie's next big update, which shuts other addons out of its insides: it
@@ -46,6 +50,7 @@ Settings: Esc > Options > AddOns > MeioFlareQuestie. New extras start off.
 - `/flarequestie help`: the list of commands
 - `/flarequestie status`: what Questie finds for your quests, and whether FlareUI is patched
 - `/flarequestie distance on|off`: yards to each quest
+- `/flarequestie card|colours|bank on|off`: quest card, coloured names, bank counts
 - `/flarequestie compact on|off`: tighter tracker spacing
 - `/flarequestie fonts small|default`: smaller tracker text, or FlareUI's
 - `/flarequestie size reset`: FlareUI's default tracker size
